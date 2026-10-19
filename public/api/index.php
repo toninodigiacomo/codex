@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+// This endpoint speaks JSON only: a PHP warning printed into the body would make the response unreadable for the page (it is still logged).
+ini_set('display_errors', '0');
+
 require_once __DIR__ . '/../../src/Database.php';
 require_once __DIR__ . '/../../src/Auth.php';
 require_once __DIR__ . '/../../src/Items.php';
