@@ -70,6 +70,12 @@ $isBackupRoute = $resource === 'backup' && ($method === 'GET' || $method === 'PO
 $backupTokenHeader = $_SERVER['HTTP_X_BACKUP_TOKEN'] ?? '';
 $hasValidBackupToken = $isBackupRoute && $backupTokenHeader !== '' && hash_equals(Settings::backupToken(), $backupTokenHeader);
 
+// Summary for external programs (Hubble…): aggregates only, behind its own read key.
+if ($resource === 'summary' || $resource === 'hubble') {
+    require_once __DIR__ . '/../../src/ExternalSummary.php';
+    ExternalSummary::handle($method);
+}
+
 if (!$hasValidSyncToken && !$hasValidBackupToken) {
     Auth::requireLoginApi();
 }
@@ -1415,6 +1421,7 @@ try {
                 $config['github_url'] = Settings::githubUrl();
                 $config['sync_token'] = Settings::syncToken();
                 $config['backup_token'] = Settings::backupToken();
+                $config['external_read_token'] = Settings::externalReadToken();
                 $config['scan_exclude_pattern'] = Settings::scanExcludePattern();
                 $config['show_publishers'] = Settings::showPublishers();
                 $config['show_empty_libraries_nav'] = Settings::showEmptyLibrariesInNav();
@@ -1505,6 +1512,9 @@ try {
             }
             if ($method === 'POST' && $rawSecondSegment === 'regenerate-sync-token') {
                 respond(200, ['sync_token' => Settings::regenerateSyncToken()]);
+            }
+            if ($method === 'POST' && $rawSecondSegment === 'regenerate-external-token') {
+                respond(200, ['external_read_token' => Settings::regenerateExternalReadToken()]);
             }
             if ($method === 'POST' && $rawSecondSegment === 'regenerate-backup-token') {
                 respond(200, ['backup_token' => Settings::regenerateBackupToken()]);
