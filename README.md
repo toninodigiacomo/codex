@@ -1,4 +1,4 @@
-<p align="center"><img src="public/assets/icons/icon-192.png" width="140" alt="Vigie logo"></p>
+<p align="center"><img src="public/assets/icons/icon-192.png" width="140"></p>
 
 # Codex
 A personal ebook/comic library server (Ubooquity-style), running on `php:8.2-apache` via `compose.yml` with no custom Docker image.
@@ -98,6 +98,19 @@ curl -b cookies.txt -X PUT 'https://codex.example.com/api/items/482/progress' \
 # Trigger a sync from outside a browser session - a cron job, not a logged-in admin
 curl -X POST 'https://codex.example.com/api/libraries/3/sync' \
   -H 'X-Sync-Token: <the token from Réglages>'
+```
+
+### External read access - `GET /api/summary`
+
+For dashboards and monitoring (Hubble or any other program): a read-only summary behind its own
+**external read key** (*Réglages › Accès externe en lecture*, regenerable). Only counters leave through
+this route - items, libraries, active users, items without metadata or cover, running / failed scans,
+database size - never a title, file name, user name or e-mail. `/api/hubble` is an alias.
+
+```bash
+curl -s 'https://codex.example.com/api/summary?lang=en' -H 'X-API-Key: <external read key>'
+# or: -H 'Authorization: Bearer <external read key>'
+# {"status":"ok","kpis":[{"key":"items","label":"Items","value":18342}, ...]}
 ```
 
 ## Library browsing screen
