@@ -1674,7 +1674,37 @@
             <textarea class="input" readonly rows="2" style="font-family:monospace;font-size:12px;" onclick="this.select()">0 3 * * * curl -s -X POST ${esc(s.site_url)}/api/sync-all -H "X-Sync-Token: ${esc(s.sync_token)}"</textarea>
           </div>
         </div>
+        <div class="admin-card">
+          <h2>${esc(t('settings.external'))}</h2>
+          <p class="text-muted" style="font-size:13px;margin-top:-6px;">
+            ${t('settings.external_hint')}
+          </p>
+          <div class="field">
+            <label>${esc(t('settings.external_token'))}</label>
+            <div class="path-field">
+              <input class="input" id="externalTokenField" value="${esc(s.external_read_token)}" readonly onclick="this.select()" style="font-family:monospace;" />
+              <button type="button" class="btn btn-secondary btn-sm" id="regenExternalTokenBtn">${esc(t('settings.regenerate_token'))}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>${esc(t('settings.external_example'))}</label>
+            <textarea class="input" id="externalExample" readonly rows="2" style="font-family:monospace;font-size:12px;" onclick="this.select()">curl -s ${esc(s.site_url)}/api/summary -H "X-API-Key: ${esc(s.external_read_token)}"</textarea>
+          </div>
+        </div>
       `;
+
+      document.getElementById('regenExternalTokenBtn').addEventListener('click', async () => {
+        if (!confirm(t('settings.confirm_regen_external_token'))) return;
+        try {
+          const res = await api('POST', '/api/settings/regenerate-external-token');
+          document.getElementById('externalTokenField').value = res.external_read_token;
+          document.getElementById('externalExample').value =
+            `curl -s ${s.site_url}/api/summary -H "X-API-Key: ${res.external_read_token}"`;
+          showToast(t('settings.token_regenerated'));
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
 
       document.getElementById('regenTokenBtn').addEventListener('click', async () => {
         if (!confirm(t('settings.confirm_regen_token'))) return;
