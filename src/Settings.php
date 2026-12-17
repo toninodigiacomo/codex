@@ -82,7 +82,26 @@ final class Settings
         return $token;
     }
 
+    /** Read-only key for external programs (GET /api/summary, header X-API-Key or Bearer) — counters only, generated on first use. */
+    public static function externalReadToken(): string
+    {
+        $token = self::get('external_read_token');
+        if (!$token) {
+            $token = bin2hex(random_bytes(24));
+            self::set('external_read_token', $token);
+        }
+        return $token;
+    }
+
+    public static function regenerateExternalReadToken(): string
+    {
+        $token = bin2hex(random_bytes(24));
+        self::set('external_read_token', $token);
+        return $token;
+    }
+
     /** Separate from syncToken() on purpose — a leaked sync token only lets someone trigger a re-scan; a leaked backup token hands over the whole database (password hashes, emails, reading history) in one download, so the two are never interchangeable. */
+
     public static function backupToken(): string
     {
         $token = self::get('backup_api_token');
