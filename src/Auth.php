@@ -5,14 +5,19 @@ declare(strict_types=1);
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Totp.php';
 require_once __DIR__ . '/Settings.php';
+require_once __DIR__ . '/AuthStore.php';
+require_once __DIR__ . '/TrustedDevices.php';
+require_once __DIR__ . '/Passkeys.php';
 
 final class Auth
 {
     private const MAX_ATTEMPTS = 5;
     private const LOCKOUT_SECONDS = 900; // 15 minutes
     private const SESSION_TTL = 3600; // 1 hour of inactivity
-    private const REMEMBER_COOKIE = 'codex_remember';
-    private const REMEMBER_TTL = 90 * 24 * 3600; // 3 months
+    private const REMEMBER_COOKIE = 'codex_remember'; // ancien cookie « se souvenir de moi » : lu une dernière fois pour migrer vers un appareil de confiance
+    /** Les actions sensibles (administration, sécurité du compte) exigent un mot de passe ou une passkey donné depuis moins de 30 minutes (fenêtre glissante). */
+    private const STRONG_WINDOW = 1800;
+    private const PENDING_TTL = 600; // temps laissé pour le second écran
 
     public static function bootSession(): void
     {
@@ -37,15 +42,18 @@ final class Auth
         }
         $_SESSION['last_seen'] = time();
 
+        if (isset($_SESSION['pending_login']) && time() - (int) $_SESSION['pending_login']['ts'] > self::PENDING_TTL) {
+            unset($_SESSION['pending_login']);
+        }
+
         if (!self::isLoggedIn()) {
-            self::tryRememberLogin();
+            self::tryTrustedLogin();
         }
     }
 
     private static function cookieSecure(): bool
     {
-        return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+        return AuthStore::cookieSecure();
     }
 
     public static function isSetupComplete(): bool
@@ -131,6 +139,35 @@ final class Auth
             echo json_encode(['error' => 'Accès réservé aux administrateurs']);
             exit;
         }
+        self::requireStrong();
+    }
+
+    // ---------- session « forte » (confirmation des actions sensibles) ----------
+
+    /** Ouverte avec le mot de passe ou une passkey depuis moins de 30 minutes (et non par le seul cookie d'appareil de confiance). */
+    public static function isStrong(): bool
+    {
+        return self::isLoggedIn() && time() - (int) ($_SESSION['strong_at'] ?? 0) <= self::STRONG_WINDOW;
+    }
+
+    public static function markStrong(): void
+    {
+        $_SESSION['strong_at'] = time();
+    }
+
+    /**
+     * Pour une API sensible : répond 403 « reauth_required » si la session n'est pas forte — le navigateur ouvre alors
+     * « Confirme que c'est bien toi » (mot de passe ou passkey) et rejoue la requête. Fenêtre glissante tant qu'on s'en sert.
+     */
+    public static function requireStrong(): void
+    {
+        if (!self::isStrong()) {
+            http_response_code(403);
+            header('Content-Type: application/json');
+            echo json_encode(['error' => 'Confirmation requise', 'code' => 'reauth_required']);
+            exit;
+        }
+        self::markStrong();
     }
 
     /**
@@ -284,17 +321,13 @@ final class Auth
     }
 
     /**
-     * Attempt login with username + password + 6-digit TOTP code.
-     * Returns true on success, false on failure (any reason).
+     * Premier écran : identifiant + mot de passe. Le second facteur (TOTP ou passkey) se donne sur un second écran.
+     * @return string 'ok' | 'mfa' | 'invalid' | 'mfa_setup_required'
+     *  - 'ok' : connecté (compte sans second facteur, ou appareil de confiance reconnu) ;
+     *  - 'mfa' : mot de passe correct, il reste le second facteur (état « en attente » dans la session, 10 minutes) ;
+     *  - 'mfa_setup_required' : un administrateur impose le MFA et ce compte n'en a pas encore : enrôlement forcé.
      */
-    /**
-     * @return string 'ok' | 'invalid' | 'mfa_setup_required' — the last
-     * one means the password was correct but an admin has forced MFA on
-     * this account and it has no secret enrolled yet; the session is left
-     * NOT authenticated (only a pending marker is set) until
-     * completeForcedMfaEnrollment() succeeds.
-     */
-    public static function attemptLogin(string $username, string $password, string $totpCode, bool $remember = false): string
+    public static function attemptLogin(string $username, string $password, bool $remember = false): string
     {
         if (self::isLockedOut()) {
             return 'invalid';
@@ -304,34 +337,192 @@ final class Auth
             self::recordFailure();
             return 'invalid';
         }
-
         if (!password_verify($password, $user['password_hash'])) {
             self::recordFailure();
             return 'invalid';
         }
+        self::clearFailures();
 
-        if ($user['totp_secret'] === null) {
+        $hasTotp = $user['totp_secret'] !== null;
+        $hasPasskey = Passkeys::count((int) $user['id']) > 0;
+        if (!$hasTotp && !$hasPasskey) {
             if ((int) $user['mfa_required'] === 1) {
-                self::clearFailures();
                 session_regenerate_id(true);
                 $_SESSION['pending_mfa_user_id'] = (int) $user['id'];
                 $_SESSION['pending_mfa_remember'] = $remember;
                 return 'mfa_setup_required';
             }
-            // MFA neither set up nor required for this account — plain login.
-            self::clearFailures();
-            self::completeLogin($user, $remember);
+            self::completeLogin($user, $remember); // MFA ni activé ni imposé : connexion simple
             return 'ok';
         }
+        // Appareil de confiance reconnu : le second facteur est sauté (la session reste « forte », le mot de passe vient d'être donné).
+        if (TrustedDevices::validateAndRotate($user)) {
+            self::completeLogin($user, false);
+            return 'ok';
+        }
+        session_regenerate_id(true);
+        $_SESSION['pending_login'] = ['uid' => (int) $user['id'], 'remember' => $remember, 'ts' => time(), 'fails' => 0];
+        return 'mfa';
+    }
 
-        // Account has MFA enrolled — a valid code is mandatory, same as always.
-        if (!Totp::verify((string) $user['totp_secret'], $totpCode)) {
-            self::recordFailure();
-            return 'invalid';
+    /** @return array{uid:int,remember:bool,username:string,has_totp:bool,passkeys:int}|null l'utilisateur qui attend le second écran */
+    public static function pendingLogin(): ?array
+    {
+        $p = $_SESSION['pending_login'] ?? null;
+        if (!is_array($p) || time() - (int) $p['ts'] > self::PENDING_TTL) {
+            unset($_SESSION['pending_login']);
+            return null;
+        }
+        $user = self::loadUserById((int) $p['uid']);
+        if (!$user || $user['status'] !== 'active') {
+            unset($_SESSION['pending_login']);
+            return null;
+        }
+        return [
+            'uid' => (int) $user['id'],
+            'remember' => (bool) $p['remember'],
+            'username' => (string) $user['username'],
+            'has_totp' => $user['totp_secret'] !== null,
+            'passkeys' => Passkeys::count((int) $user['id']),
+        ];
+    }
+
+    public static function cancelPendingLogin(): void
+    {
+        unset($_SESSION['pending_login'], $_SESSION['webauthn']);
+    }
+
+    /** Un second facteur raté : compté comme un échec de connexion, et au bout de 5 on repart du premier écran. */
+    private static function pendingFailure(): void
+    {
+        self::recordFailure();
+        $_SESSION['pending_login']['fails'] = (int) ($_SESSION['pending_login']['fails'] ?? 0) + 1;
+        if ($_SESSION['pending_login']['fails'] >= self::MAX_ATTEMPTS) {
+            unset($_SESSION['pending_login']);
+        }
+    }
+
+    /** Second écran, code TOTP. */
+    public static function completePendingWithTotp(string $code): bool
+    {
+        $pending = self::pendingLogin();
+        if ($pending === null || self::isLockedOut()) {
+            return false;
+        }
+        $user = self::loadUserById($pending['uid']);
+        if (!$user || $user['totp_secret'] === null || !Totp::verify((string) $user['totp_secret'], $code)) {
+            self::pendingFailure();
+            return false;
         }
         self::clearFailures();
+        unset($_SESSION['pending_login']);
+        self::completeLogin($user, $pending['remember']);
+        return true;
+    }
+
+    /** Options (défi) pour utiliser une passkey du compte en attente comme second facteur. */
+    public static function pendingPasskeyOptions(): ?array
+    {
+        $pending = self::pendingLogin();
+        if ($pending === null || $pending['passkeys'] === 0 || self::isLockedOut()) {
+            return null;
+        }
+        return Passkeys::requestOptions('mfa', Passkeys::forUser($pending['uid']));
+    }
+
+    /** Second écran, passkey. */
+    public static function completePendingWithPasskey(array $credential): bool
+    {
+        $pending = self::pendingLogin();
+        if ($pending === null || self::isLockedOut()) {
+            return false;
+        }
+        try {
+            Passkeys::assertUse('mfa', $credential, $pending['uid']);
+        } catch (InvalidArgumentException) {
+            self::pendingFailure();
+            return false;
+        }
+        $user = self::loadUserById($pending['uid']);
+        if (!$user) {
+            return false;
+        }
+        self::clearFailures();
+        unset($_SESSION['pending_login']);
+        self::completeLogin($user, $pending['remember']);
+        return true;
+    }
+
+    /** Options pour « Se connecter avec une passkey » (clé résidente : aucun identifiant à saisir). */
+    public static function passkeyLoginOptions(): ?array
+    {
+        if (self::isLockedOut()) {
+            return null;
+        }
+        return Passkeys::requestOptions('login', []);
+    }
+
+    /** Connexion par passkey seule : la vérification de l'utilisateur (empreinte, visage, code) remplace mot de passe et TOTP. */
+    public static function loginWithPasskey(array $credential, bool $remember): bool
+    {
+        if (self::isLockedOut()) {
+            return false;
+        }
+        try {
+            $row = Passkeys::assertUse('login', $credential, null);
+        } catch (InvalidArgumentException) {
+            self::recordFailure();
+            return false;
+        }
+        $user = self::loadUserById((int) $row['user_id']);
+        if (!$user || $user['status'] !== 'active') {
+            self::recordFailure();
+            return false;
+        }
+        self::clearFailures();
+        unset($_SESSION['pending_login']);
         self::completeLogin($user, $remember);
-        return 'ok';
+        return true;
+    }
+
+    /** Confirmation d'une action sensible par le mot de passe. */
+    public static function reauthWithPassword(string $password): bool
+    {
+        $user = self::isLoggedIn() ? self::loadUserById((int) $_SESSION['user_id']) : null;
+        if (!$user || self::isLockedOut()) {
+            return false;
+        }
+        if ($user['password_hash'] === null || !password_verify($password, $user['password_hash'])) {
+            self::recordFailure();
+            return false;
+        }
+        self::clearFailures();
+        self::markStrong();
+        return true;
+    }
+
+    public static function reauthPasskeyOptions(): ?array
+    {
+        if (!self::isLoggedIn()) {
+            return null;
+        }
+        return Passkeys::requestOptions('reauth', Passkeys::forUser((int) $_SESSION['user_id']));
+    }
+
+    public static function reauthWithPasskey(array $credential): bool
+    {
+        if (!self::isLoggedIn() || self::isLockedOut()) {
+            return false;
+        }
+        try {
+            Passkeys::assertUse('reauth', $credential, (int) $_SESSION['user_id']);
+        } catch (InvalidArgumentException) {
+            self::recordFailure();
+            return false;
+        }
+        self::clearFailures();
+        self::markStrong();
+        return true;
     }
 
     /** @return int|null the user id waiting to finish a forced MFA enrollment, if any, in this session */
@@ -360,7 +551,7 @@ final class Auth
         return true;
     }
 
-    private static function completeLogin(array $user, bool $remember): void
+    private static function completeLogin(array $user, bool $remember, bool $strong = true): void
     {
         session_regenerate_id(true);
         $_SESSION['authenticated'] = true;
@@ -368,34 +559,14 @@ final class Auth
         $_SESSION['username'] = $user['username'];
         $_SESSION['role'] = $user['role'];
         $_SESSION['last_seen'] = time();
+        $_SESSION['strong_at'] = $strong ? time() : 0;
         if ($remember) {
-            self::issueRememberToken((int) $user['id']);
+            TrustedDevices::create($user);
         }
     }
 
-    /**
-     * Issue (or rotate) a long-lived "remember me" token: a random secret
-     * sent to the browser as an HttpOnly cookie, whose SHA-256 hash is the
-     * only thing stored server-side.
-     */
-    private static function issueRememberToken(int $userId): void
-    {
-        $token = bin2hex(random_bytes(32));
-        $stmt = Database::connection()->prepare(
-            'UPDATE users SET remember_token_hash = ?, remember_token_expires = ? WHERE id = ?'
-        );
-        $stmt->execute([hash('sha256', $token), date('c', time() + self::REMEMBER_TTL), $userId]);
-
-        setcookie(self::REMEMBER_COOKIE, $token, [
-            'expires' => time() + self::REMEMBER_TTL,
-            'path' => '/',
-            'httponly' => true,
-            'samesite' => 'Strict',
-            'secure' => self::cookieSecure(),
-        ]);
-    }
-
-    private static function clearRememberToken(?int $userId): void
+    /** Efface l'ancien cookie « se souvenir de moi » (et le jeton unique qui lui correspondait). */
+    private static function clearLegacyRemember(?int $userId): void
     {
         if ($userId !== null) {
             $stmt = Database::connection()->prepare(
@@ -403,44 +574,55 @@ final class Auth
             );
             $stmt->execute([$userId]);
         }
-        setcookie(self::REMEMBER_COOKIE, '', [
-            'expires' => time() - 42000,
-            'path' => '/',
-            'httponly' => true,
-            'samesite' => 'Strict',
-            'secure' => self::cookieSecure(),
-        ]);
+        if (isset($_COOKIE[self::REMEMBER_COOKIE])) {
+            setcookie(self::REMEMBER_COOKIE, '', [
+                'expires' => time() - 42000,
+                'path' => '/',
+                'httponly' => true,
+                'samesite' => 'Strict',
+                'secure' => self::cookieSecure(),
+            ]);
+            unset($_COOKIE[self::REMEMBER_COOKIE]);
+        }
     }
 
-    /** Silently re-establish a session from a valid "remember me" cookie, rotating it on use. */
-    private static function tryRememberLogin(): void
+    /**
+     * Rouvre une session sans rien demander à partir du cookie d'appareil de confiance. Cette session n'est pas « forte ».
+     * Un ancien cookie « se souvenir de moi » (un seul jeton par compte, écrasé à chaque autre connexion — d'où les
+     * reconnexions fréquentes) est converti une dernière fois en appareil de confiance.
+     */
+    private static function tryTrustedLogin(): void
     {
-        $cookie = $_COOKIE[self::REMEMBER_COOKIE] ?? null;
-        if (!is_string($cookie) || $cookie === '') {
+        $user = TrustedDevices::resume();
+        if ($user === null) {
+            $legacy = $_COOKIE[self::REMEMBER_COOKIE] ?? null;
+            if (is_string($legacy) && $legacy !== '') {
+                $stmt = Database::connection()->prepare('SELECT * FROM users WHERE remember_token_hash = ? AND remember_token_expires > ?');
+                $stmt->execute([hash('sha256', $legacy), date('c')]);
+                $found = $stmt->fetch();
+                if ($found && $found['status'] === 'active') {
+                    $user = $found;
+                    TrustedDevices::create($found);
+                    self::clearLegacyRemember((int) $found['id']);
+                }
+            }
+        }
+        if ($user === null) {
             return;
         }
-        $hash = hash('sha256', $cookie);
-        $stmt = Database::connection()->prepare(
-            'SELECT * FROM users WHERE remember_token_hash = ? AND remember_token_expires > ?'
-        );
-        $stmt->execute([$hash, date('c')]);
-        $user = $stmt->fetch();
-        if (!$user) {
-            return;
-        }
-
         session_regenerate_id(true);
         $_SESSION['authenticated'] = true;
         $_SESSION['user_id'] = (int) $user['id'];
         $_SESSION['username'] = $user['username'];
         $_SESSION['role'] = $user['role'];
         $_SESSION['last_seen'] = time();
-        self::issueRememberToken((int) $user['id']);
+        $_SESSION['strong_at'] = 0;
     }
 
     public static function logout(): void
     {
-        self::clearRememberToken($_SESSION['user_id'] ?? null);
+        TrustedDevices::forgetCurrent();
+        self::clearLegacyRemember($_SESSION['user_id'] ?? null);
         $_SESSION = [];
         if (ini_get('session.use_cookies')) {
             $params = session_get_cookie_params();

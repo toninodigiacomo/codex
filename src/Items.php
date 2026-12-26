@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Paths.php';
+require_once __DIR__ . '/SearchQuery.php';
 
 final class Items
 {
@@ -162,7 +163,7 @@ final class Items
     }
 
     /**
-     * @param array{type?:string,library_id?:int,series_id?:int,tag_id?:int,query?:string} $filters
+     * @param array{type?:string,library_id?:int,series_id?:int,tag_id?:int,query?:string,format?:string,no_cover?:bool,no_series?:bool,no_number?:bool,no_synopsis?:bool} $filters
      * @return array{items: array<int, array>, total: int}
      */
     public static function search(
@@ -307,11 +308,29 @@ final class Items
             $params[':fav_user'] = $filters['favorites_for_user'];
         }
         if (!empty($filters['query'])) {
-            $seriesSql = !empty($filters['query_in_series'])
-                ? ' OR items.series_id IN (SELECT id FROM series WHERE name LIKE :q)'
-                : '';
-            $where[] = '(items.title LIKE :q OR items.publisher LIKE :q' . $seriesSql . ')';
-            $params[':q'] = '%' . $filters['query'] . '%';
+            // Moteur partagé (champ simple, recherche avancée, lecteur) : voir SearchQuery pour la syntaxe.
+            SearchQuery::register(Database::connection());
+            [$qWhere, $qParams] = SearchQuery::where((string) $filters['query']);
+            foreach ($qWhere as $w) {
+                $where[] = $w;
+            }
+            $params += $qParams;
+        }
+        if (!empty($filters['format'])) {
+            $where[] = 'LOWER(items.format) = :format';
+            $params[':format'] = strtolower((string) $filters['format']);
+        }
+        if (!empty($filters['no_cover'])) {
+            $where[] = "(items.cover_path IS NULL OR items.cover_path = '')";
+        }
+        if (!empty($filters['no_series'])) {
+            $where[] = 'items.series_id IS NULL';
+        }
+        if (!empty($filters['no_number'])) {
+            $where[] = 'items.issue_number IS NULL';
+        }
+        if (!empty($filters['no_synopsis'])) {
+            $where[] = "(items.synopsis IS NULL OR TRIM(items.synopsis) = '')";
         }
         if (isset($filters['ids']) && is_array($filters['ids'])) {
             if (!$filters['ids']) {
