@@ -1034,7 +1034,46 @@
   // admin-only route from the reader-facing GET /api/items list — see
   // that route's own comment in api/index.php for why.
   // ============================================================
-  const objState = { library_id: null, q: '', page: 1, type: null, path: null };
+  const objState = { library_id: null, q: '', page: 1, type: null, path: null, adv: {} };
+  // Recherche avancée : critères texte -> syntaxe de SearchQuery (même moteur que le champ simple), filtres -> paramètres de l'API.
+  const ADV_TEXT_FIELDS = [['titre', 'search.f_title'], ['serie', 'search.f_series'], ['editeur', 'search.f_publisher'], ['scenariste', 'search.f_writer'], ['dessinateur', 'search.f_penciller'], ['encreur', 'search.f_inker'], ['coloriste', 'search.f_colorist'], ['genre', 'search.f_genre'], ['personnage', 'search.f_characters'], ['tag', 'search.f_tag'], ['resume', 'search.f_synopsis'], ['fichier', 'search.f_file']];
+  const ADV_FLAGS = ['no_cover', 'no_series', 'no_number', 'no_synopsis'];
+  function advTokens(value) { return (String(value || '').match(/-?"[^"]*"|\S+/g) || []); }
+  function advCompose(values) {
+    const out = [];
+    const free = String(values.free || '').trim();
+    if (free) out.push(free);
+    ADV_TEXT_FIELDS.forEach(([name]) => {
+      advTokens(values[name]).forEach((tok) => {
+        const neg = tok.startsWith('-');
+        out.push((neg ? '-' : '') + name + ':' + (neg ? tok.slice(1) : tok));
+      });
+    });
+    advTokens(values.exclude).forEach((tok) => out.push(tok.startsWith('-') ? tok : '-' + tok));
+    return out.join(' ');
+  }
+  function objFilterCount() {
+    const a = objState.adv;
+    return (a.format ? 1 : 0) + (a.type ? 1 : 0) + ADV_FLAGS.filter((f) => a[f]).length;
+  }
+  function objHasCriteria() { return !!objState.q || objFilterCount() > 0; }
+  function runObjSearch() {
+    objState.page = 1;
+    objState.path = null;
+    updateAdvBadge();
+    if (objHasCriteria()) {
+      showObjectsFlatView();
+      loadObjectsList();
+    } else {
+      showObjectsTreeView();
+    }
+  }
+  function updateAdvBadge() {
+    const el = document.getElementById('objAdvBadge');
+    if (!el) return;
+    const n = objFilterCount();
+    el.textContent = n ? ` (${n})` : '';
+  }
   const OBJ_PAGE_SIZE = 40;
 
   async function renderObjectsTab() {
@@ -1056,7 +1095,59 @@
             </div>
             <div class="field" style="flex:2;">
               <label for="objSearchInput">${esc(t('nav.search_placeholder'))}</label>
-              <input class="input" id="objSearchInput" placeholder="${esc(t('nav.search_placeholder'))}" />
+              <input class="input" id="objSearchInput" placeholder="${esc(t('nav.search_placeholder'))}" autocomplete="off" />
+            </div>
+            <div class="field obj-adv-toggle-wrap">
+              <button type="button" class="btn btn-secondary" id="objAdvToggle" aria-expanded="false" aria-controls="objAdvPanel">${esc(t('search.advanced'))}<span id="objAdvBadge"></span> ▾</button>
+            </div>
+          </div>
+          <details class="obj-search-help">
+            <summary>${esc(t('search.help_title'))}</summary>
+            <ul>
+              <li>${t('search.help_words')}</li>
+              <li>${t('search.help_phrase')}</li>
+              <li>${t('search.help_exclude')}</li>
+              <li>${t('search.help_field')}</li>
+              <li>${t('search.help_fields_list')}</li>
+              <li>${t('search.help_notes')}</li>
+            </ul>
+          </details>
+          <div class="obj-adv-panel" id="objAdvPanel" hidden>
+            <div class="obj-adv-grid">
+              <label class="obj-adv-wide">${esc(t('search.f_free'))}<input class="input" data-adv="free" autocomplete="off" /></label>
+              ${ADV_TEXT_FIELDS.map(([name, key]) => `<label>${esc(t(key))}<input class="input" data-adv="${name}" autocomplete="off" /></label>`).join('')}
+              <label class="obj-adv-wide">${esc(t('search.exclude'))}<input class="input" data-adv="exclude" autocomplete="off" /></label>
+            </div>
+            <div class="obj-adv-grid">
+              <label>${esc(t('search.format'))}
+                <select class="input" id="objAdvFormat">
+                  <option value="">${esc(t('search.any'))}</option>
+                  ${['cbz', 'cbr', 'pdf', 'epub'].map((f) => `<option value="${f}">${f.toUpperCase()}</option>`).join('')}
+                </select>
+              </label>
+              <label>${esc(t('search.type'))}
+                <select class="input" id="objAdvType">
+                  <option value="">${esc(t('search.any'))}</option>
+                  ${['comic', 'ebook', 'magazine', 'other'].map((k) => `<option value="${k}">${esc(TYPE_LABEL_KEYS[k] ? t(TYPE_LABEL_KEYS[k]) : k)}</option>`).join('')}
+                </select>
+              </label>
+              <label>${esc(t('search.sort'))}
+                <select class="input" id="objAdvSort">
+                  <option value="filename:ASC">${esc(t('search.sort_filename'))}</option>
+                  <option value="title:ASC">${esc(t('search.sort_title'))}</option>
+                  <option value="issue_number:ASC">${esc(t('search.sort_number'))}</option>
+                  <option value="added_at:DESC">${esc(t('search.sort_added'))}</option>
+                </select>
+              </label>
+            </div>
+            <fieldset class="obj-adv-flags">
+              <legend>${esc(t('search.only_missing'))}</legend>
+              ${ADV_FLAGS.map((f) => `<label><input type="checkbox" data-adv-flag="${f}" /> ${esc(t('search.' + f))}</label>`).join('')}
+            </fieldset>
+            <div class="obj-adv-actions">
+              <button type="button" class="btn btn-primary" id="objAdvRun">${esc(t('search.run'))}</button>
+              <button type="button" class="btn btn-ghost" id="objAdvReset">${esc(t('search.reset'))}</button>
+              <button type="button" class="btn btn-ghost" id="objAdvCopy">${esc(t('search.copy'))}</button>
             </div>
           </div>
           <div id="objectsTreeWrap">
@@ -1080,21 +1171,62 @@
         clearTimeout(objSearchTimer);
         objSearchTimer = setTimeout(() => {
           objState.q = e.target.value.trim();
-          objState.page = 1;
-          objState.path = null;
-          if (objState.q) {
-            showObjectsFlatView();
-            loadObjectsList();
-          } else {
-            showObjectsTreeView();
-          }
+          runObjSearch();
         }, 300);
       });
-      document.getElementById('objBackToTreeBtn').addEventListener('click', () => {
+      const advPanel = document.getElementById('objAdvPanel');
+      const advToggle = document.getElementById('objAdvToggle');
+      const advInput = (name) => advPanel.querySelector(`[data-adv="${name}"]`);
+      advToggle.addEventListener('click', () => {
+        advPanel.hidden = !advPanel.hidden;
+        advToggle.setAttribute('aria-expanded', String(!advPanel.hidden));
+        // On ouvre le panneau avec le texte déjà tapé dans le champ simple.
+        if (!advPanel.hidden && !advInput('free').value) advInput('free').value = document.getElementById('objSearchInput').value.trim();
+      });
+      const advRun = () => {
+        const values = {};
+        advPanel.querySelectorAll('[data-adv]').forEach((el) => { values[el.dataset.adv] = el.value; });
+        const a = {};
+        const fmt = document.getElementById('objAdvFormat').value;
+        const typ = document.getElementById('objAdvType').value;
+        if (fmt) a.format = fmt;
+        if (typ) a.type = typ;
+        const [sortCol, sortDir] = document.getElementById('objAdvSort').value.split(':');
+        a.sort = sortCol;
+        a.dir = sortDir;
+        advPanel.querySelectorAll('[data-adv-flag]').forEach((el) => { if (el.checked) a[el.dataset.advFlag] = true; });
+        objState.adv = a;
+        objState.q = advCompose(values);
+        // Le champ simple montre la syntaxe obtenue : on la voit, on peut la corriger à la main.
+        document.getElementById('objSearchInput').value = objState.q;
+        runObjSearch();
+      };
+      document.getElementById('objAdvRun').addEventListener('click', advRun);
+      advPanel.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.matches('input[data-adv]')) { e.preventDefault(); advRun(); }
+      });
+      const advReset = () => {
+        advPanel.querySelectorAll('[data-adv]').forEach((el) => { el.value = ''; });
+        advPanel.querySelectorAll('[data-adv-flag]').forEach((el) => { el.checked = false; });
+        document.getElementById('objAdvFormat').value = '';
+        document.getElementById('objAdvType').value = '';
+        document.getElementById('objAdvSort').value = 'filename:ASC';
         document.getElementById('objSearchInput').value = '';
+        objState.adv = {};
         objState.q = '';
-        objState.path = null;
-        showObjectsTreeView();
+        runObjSearch();
+      };
+      document.getElementById('objAdvReset').addEventListener('click', advReset);
+      document.getElementById('objAdvCopy').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const text = document.getElementById('objSearchInput').value.trim();
+        try { await navigator.clipboard.writeText(text); } catch (_) { /* clipboard indisponible (http) : on garde le texte dans le champ */ }
+        const old = btn.textContent;
+        btn.textContent = t('search.copied');
+        setTimeout(() => { btn.textContent = old; }, 1500);
+      });
+      document.getElementById('objBackToTreeBtn').addEventListener('click', () => {
+        advReset();
       });
 
       renderObjectsTree(libraries);
@@ -1162,7 +1294,9 @@
         objState.type = ctx.type;
         objState.path = ctx.path;
         objState.q = '';
+        objState.adv = {};
         objState.page = 1;
+        updateAdvBadge();
         document.getElementById('objLibraryFilter').value = String(ctx.libraryId);
         document.getElementById('objSearchInput').value = '';
         showObjectsFlatView();
@@ -1249,11 +1383,14 @@
       const params = new URLSearchParams({
         limit: String(OBJ_PAGE_SIZE),
         offset: String((objState.page - 1) * OBJ_PAGE_SIZE),
-        sort: 'filename',
-        dir: 'ASC',
+        sort: objState.adv.sort || 'filename',
+        dir: objState.adv.dir || 'ASC',
       });
       if (objState.library_id) params.set('library_id', objState.library_id);
       if (objState.q) params.set('q', objState.q);
+      if (objState.adv.format) params.set('format', objState.adv.format);
+      if (objState.adv.type) params.set('type', objState.adv.type);
+      ADV_FLAGS.forEach((f) => { if (objState.adv[f]) params.set(f, '1'); });
       // Set together by the tree's own "voir tout" links (see
       // bindTreeContainer above) — scopes the flat view to one exact
       // folder rather than the whole library/search results.

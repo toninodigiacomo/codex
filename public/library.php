@@ -135,6 +135,7 @@ Auth::requireReaderPage();
 
 <script>window.I18N = <?= json_encode(I18n::all(), JSON_UNESCAPED_UNICODE) ?>;</script>
 <script src="<?= asset('js/i18n.js') ?>"></script>
+<script src="<?= asset('js/security.js') ?>"></script>
 <script src="<?= asset('js/account.js') ?>"></script>
 <script src="<?= asset('js/library.js') ?>"></script>
 

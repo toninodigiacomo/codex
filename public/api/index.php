@@ -7,6 +7,7 @@ ini_set('display_errors', '0');
 
 require_once __DIR__ . '/../../src/Database.php';
 require_once __DIR__ . '/../../src/Auth.php';
+require_once __DIR__ . '/../../src/AuthApi.php';
 require_once __DIR__ . '/../../src/Items.php';
 require_once __DIR__ . '/../../src/Tags.php';
 require_once __DIR__ . '/../../src/Series.php';
@@ -76,7 +77,10 @@ if ($resource === 'summary' || $resource === 'hubble') {
     ExternalSummary::handle($method);
 }
 
-if (!$hasValidSyncToken && !$hasValidBackupToken) {
+// /api/auth/* : connexion par passkey et second écran (avant toute session) — AuthApi vérifie elle-même ce qu'elle exige.
+$isAuthRoute = $resource === 'auth';
+
+if (!$hasValidSyncToken && !$hasValidBackupToken && !$isAuthRoute) {
     Auth::requireLoginApi();
 }
 
@@ -566,8 +570,12 @@ try {
                 'type' => $_GET['type'] ?? null,
                 'library_id' => isset($_GET['library_id']) ? (int) $_GET['library_id'] : null,
                 'query' => $_GET['q'] ?? null,
-                // Objets tab only: the search box also matches the series name, to find every fiche of a series.
-                'query_in_series' => isset($_GET['q']) && $_GET['q'] !== '' ? true : null,
+                // Recherche avancée (onglet Objets) : filtres en plus du texte — voir SearchQuery pour la syntaxe de q.
+                'format' => isset($_GET['format']) ? preg_replace('/[^a-z0-9]/i', '', (string) $_GET['format']) : null,
+                'no_cover' => !empty($_GET['no_cover']) ? true : null,
+                'no_series' => !empty($_GET['no_series']) ? true : null,
+                'no_number' => !empty($_GET['no_number']) ? true : null,
+                'no_synopsis' => !empty($_GET['no_synopsis']) ? true : null,
             ], fn($v) => $v !== null && $v !== '');
             // Same path/exact mechanism as GET /api/items uses for the
             // reader-facing éditeur nav — the tree browser's leaf level
@@ -1018,6 +1026,10 @@ try {
             }
             respond(405, ['error' => 'Méthode non autorisée']);
 
+        case 'auth':
+            AuthApi::handle($rawSecondSegment, $segments[2] ?? null, $method);
+            exit;
+
         case 'account-email-request':
             if ($method === 'POST') {
                 $me = Auth::currentUser();
@@ -1045,6 +1057,7 @@ try {
             respond(405, ['error' => 'Méthode non autorisée']);
 
         case 'account-password-request':
+            Auth::requireStrong(); // changement de mot de passe / de MFA : confirmation récente exigée
             if ($method === 'POST') {
                 $me = Auth::currentUser();
                 $body = bodyJson();
@@ -1054,6 +1067,7 @@ try {
             respond(405, ['error' => 'Méthode non autorisée']);
 
         case 'account-password-confirm':
+            Auth::requireStrong(); // changement de mot de passe / de MFA : confirmation récente exigée
             if ($method === 'POST') {
                 $me = Auth::currentUser();
                 $body = bodyJson();
@@ -1071,6 +1085,7 @@ try {
             respond(405, ['error' => 'Méthode non autorisée']);
 
         case 'account-password-mfa':
+            Auth::requireStrong(); // changement de mot de passe / de MFA : confirmation récente exigée
             if ($method === 'POST') {
                 $me = Auth::currentUser();
                 $body = bodyJson();
