@@ -8,6 +8,8 @@ AppLog::bootstrap();
 require_once __DIR__ . '/../src/Asset.php';
 require_once __DIR__ . '/../src/I18n.php';
 require_once __DIR__ . '/../src/Theme.php';
+require_once __DIR__ . '/../src/WebAuthn.php';
+require_once __DIR__ . '/../src/Passkeys.php';
 
 Auth::bootSession();
 I18n::boot();
@@ -26,6 +28,8 @@ if (Auth::isLoggedIn()) {
 }
 
 $error = null;
+// Le bouton « passkey » n'apparaît que si une passkey existe déjà et que cette adresse permet d'en utiliser une.
+$passkeyAvailable = WebAuthn::usableHere() && (int) AuthStore::pdo()->query('SELECT COUNT(*) FROM webauthn_credentials')->fetchColumn() > 0;
 $justSetUp = isset($_GET['setup']);
 $justWelcomed = isset($_GET['welcome']);
 
@@ -36,12 +40,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $username = trim((string) ($_POST['username'] ?? ''));
         $password = (string) ($_POST['password'] ?? '');
-        $code = (string) ($_POST['totp_code'] ?? '');
         $remember = isset($_POST['remember']);
 
-        $result = Auth::attemptLogin($username, $password, $code, $remember);
+        $result = Auth::attemptLogin($username, $password, $remember);
         if ($result === 'ok') {
             header('Location: ' . (Auth::isAdmin() ? '/admin.php' : '/library.php'));
+            exit;
+        }
+        if ($result === 'mfa') {
+            // Le second facteur (TOTP ou passkey) se donne sur un second écran.
+            header('Location: /login-mfa.php');
             exit;
         }
         if ($result === 'mfa_setup_required') {
@@ -112,6 +120,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   }
   .password-toggle:hover { opacity: 1; }
   .error-box { background: color-mix(in srgb, #ff3b3b 15%, var(--color-surface)); color: #ff8a8a; padding: 10px 14px; border-radius: var(--radius-md); font-size: 13.5px; font-weight: 600; margin-bottom: 16px; }
+  .alt-sep { display: flex; align-items: center; gap: 10px; margin: 16px 0 12px; font-size: 12px; opacity: 0.55; }
+  .alt-sep::before, .alt-sep::after { content: ''; flex: 1; height: 1px; background: currentColor; opacity: 0.4; }
   .success-box { background: color-mix(in srgb, #2fbf71 18%, var(--color-surface)); color: #7be3ab; padding: 10px 14px; border-radius: var(--radius-md); font-size: 13.5px; font-weight: 600; margin-bottom: 16px; }
 
   /* Placed LAST, deliberately — and matched to the SAME specificity as
@@ -170,16 +180,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <button type="button" class="password-toggle" id="passwordToggle" aria-label="<?= htmlspecialchars(t('login.password_show')) ?>" data-show-label="<?= htmlspecialchars(t('login.password_show')) ?>" data-hide-label="<?= htmlspecialchars(t('login.password_hide')) ?>">👁</button>
           </div>
         </div>
-        <div class="field">
-          <label for="totp_code"><?= htmlspecialchars(t('login.totp_label')) ?></label>
-          <input class="input" id="totp_code" name="totp_code" pattern="\d{6}" inputmode="numeric" autocomplete="one-time-code" placeholder="<?= htmlspecialchars(t('login.totp_placeholder')) ?>" />
-        </div>
         <label class="remember-row">
           <input type="checkbox" id="remember" name="remember" />
-          <?= htmlspecialchars(t('login.remember')) ?>
+          <?= htmlspecialchars(t('login.trust')) ?>
         </label>
         <button type="submit" class="btn btn-primary btn-block"><?= htmlspecialchars(t('login.continue')) ?></button>
       </form>
+      <?php if ($passkeyAvailable): ?>
+        <p class="alt-sep"><span><?= htmlspecialchars(t('login.or')) ?></span></p>
+        <button type="button" class="btn btn-secondary btn-block" id="passkeyBtn" hidden><?= htmlspecialchars(t('login.passkey_btn')) ?></button>
+        <div class="error-box" id="passkeyError" hidden></div>
+      <?php endif; ?>
       <p style="margin-top:18px;font-size:12.5px;opacity:0.6;">
         <a href="#" data-lang-switch="fr" style="<?= I18n::locale() === 'fr' ? 'font-weight:700;' : '' ?>">Français</a>
         &nbsp;·&nbsp;
@@ -191,6 +202,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <script>window.I18N = <?= json_encode(I18n::all(), JSON_UNESCAPED_UNICODE) ?>;</script>
 <script src="<?= asset('js/i18n.js') ?>"></script>
+<script src="<?= asset('js/security.js') ?>"></script>
+<script>
+  // Connexion par passkey (sans mot de passe) : la vérification de l'utilisateur remplace mot de passe et code.
+  (function () {
+    var btn = document.getElementById('passkeyBtn');
+    if (!btn) return;
+    if (!window.CodexSecurity || !CodexSecurity.passkeysSupported()) return;
+    btn.hidden = false;
+    btn.addEventListener('click', async function () {
+      var box = document.getElementById('passkeyError');
+      box.hidden = true;
+      btn.disabled = true;
+      try {
+        var res = await CodexSecurity.passkeyLogin(document.getElementById('remember').checked);
+        window.location.href = res.redirect;
+      } catch (e) {
+        box.textContent = e.message;
+        box.hidden = false;
+        btn.disabled = false;
+      }
+    });
+  })();
+</script>
 <script>
   document.getElementById('passwordToggle').addEventListener('click', function () {
     var field = document.getElementById('password');

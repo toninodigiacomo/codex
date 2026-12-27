@@ -10,7 +10,6 @@ Auth::bootSession();
 I18n::boot();
 Auth::requireAdmin();
 $me = Auth::currentUser();
-// Same tab slot either way: "Premium" (enter a key) until a valid key is stored, then "IA".
 ?>
 <!DOCTYPE html>
 <html lang="<?= htmlspecialchars(I18n::locale()) ?>" data-theme="<?= htmlspecialchars(Theme::current()) ?>">
@@ -64,6 +63,7 @@ $me = Auth::currentUser();
 
 <script>window.I18N = <?= json_encode(I18n::all(), JSON_UNESCAPED_UNICODE) ?>;</script>
 <script src="<?= asset('js/i18n.js') ?>"></script>
+<script src="<?= asset('js/security.js') ?>"></script>
 <script src="<?= asset('js/account.js') ?>"></script>
 <script src="<?= asset('js/admin.js') ?>"></script>
 
